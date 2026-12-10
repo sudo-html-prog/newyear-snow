@@ -7,12 +7,14 @@ import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.os.Build
 import android.os.Handler
+import android.os.HandlerThread
 import android.os.Looper
 import android.os.SystemClock
 import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import android.view.inputmethod.InputMethodManager
 import kotlin.math.abs
 
@@ -25,6 +27,9 @@ class SnowService : AccessibilityService() {
         const val SHAKE_AFTER_MS = 140L
         // Пауза между событиями прокрутки, после которой считаем это новым свайпом.
         const val BURST_GAP_MS = 220L
+
+        @Volatile var lastTop: String = "?"
+        @Volatile var launcherList: String = "?"
     }
 
     private val handler = Handler(Looper.getMainLooper())
@@ -43,7 +48,14 @@ class SnowService : AccessibilityService() {
     private var swept = false
     private var sawX = false
 
-    private val refreshRunnable = Runnable { refreshIcons() }
+    // Обход дерева окон делаем в фоне, чтобы не вешать анимацию.
+    private val scanThread = HandlerThread("snow-scan").apply { start() }
+    private val scanHandler = Handler(scanThread.looper)
+    private var refreshPending = false
+    private val refreshRunnable = Runnable {
+        refreshPending = false
+        scanHandler.post { scan() }
+    }
     private val shakeRunnable = Runnable {
         if (!swept) snow?.shake()
     }
@@ -53,6 +65,7 @@ class SnowService : AccessibilityService() {
             swept = true
             snow?.sweep(0)
         }
+        scheduleRefresh(150, force = true)
     }
 
     override fun onServiceConnected() {
@@ -63,6 +76,7 @@ class SnowService : AccessibilityService() {
             .queryIntentActivities(home, PackageManager.MATCH_DEFAULT_ONLY)
             .map { it.activityInfo.packageName }
             .toSet()
+        launcherList = launchers.joinToString(", ")
 
         val imm = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
         keyboards = imm.enabledInputMethodList.map { it.packageName }.toSet()
@@ -88,12 +102,39 @@ class SnowService : AccessibilityService() {
         manager.addView(v, lp)
         snow = v
 
-        // Если мы уже на рабочем столе, сразу показываем снег.
-        val root = rootInActiveWindow
-        if (root != null && root.packageName?.toString() in launchers) {
-            setShown(true)
-            scheduleRefresh()
+        updateVisibility()
+    }
+
+    /** Пакет верхнего окна-приложения (не учитывая оверлеи, шторку и т.п.). */
+    private fun topAppPackage(): String? {
+        try {
+            for (w in windows) {
+                if (w.type == AccessibilityWindowInfo.TYPE_APPLICATION) {
+                    val p = w.root?.packageName?.toString()
+                    if (p != null) return p
+                }
+            }
+        } catch (_: Exception) {
         }
+        return null
+    }
+
+    private fun updateVisibility() {
+        val top = topAppPackage() ?: return
+        lastTop = top
+        val onHome = top in launchers
+        setShown(onHome)
+        if (onHome) {
+            snow?.kick()
+            scheduleRefresh(150, force = true)
+        }
+    }
+
+    private val visRunnable = Runnable { updateVisibility() }
+
+    private fun scheduleVisibility() {
+        handler.removeCallbacks(visRunnable)
+        handler.postDelayed(visRunnable, 150)
     }
 
     private fun setShown(s: Boolean) {
@@ -104,20 +145,17 @@ class SnowService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(e: AccessibilityEvent) {
-        val pkg = e.packageName?.toString() ?: return
-        if (pkg == packageName) return
         when (e.eventType) {
-            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
-                if (pkg in launchers) {
-                    setShown(true)
-                    scheduleRefresh()
-                } else if (pkg != "com.android.systemui" && pkg != "android" && pkg !in keyboards) {
-                    setShown(false)
-                }
+            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED,
+            AccessibilityEvent.TYPE_WINDOWS_CHANGED -> scheduleVisibility()
+            AccessibilityEvent.TYPE_VIEW_SCROLLED -> {
+                val pkg = e.packageName?.toString() ?: return
+                if (pkg in launchers && shown) onScroll(e)
             }
-            AccessibilityEvent.TYPE_VIEW_SCROLLED -> if (pkg in launchers && shown) onScroll(e)
-            AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED ->
+            AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED -> {
+                val pkg = e.packageName?.toString() ?: return
                 if (pkg in launchers && shown) scheduleRefresh()
+            }
         }
     }
 
@@ -150,24 +188,27 @@ class SnowService : AccessibilityService() {
         lastT = now
         handler.removeCallbacks(finishRunnable)
         handler.postDelayed(finishRunnable, 250)
-        scheduleRefresh()
+        scheduleRefresh(300, force = true)
     }
 
-    private fun scheduleRefresh() {
+    private fun scheduleRefresh(delay: Long = 700, force: Boolean = false) {
+        if (refreshPending && !force) return
         handler.removeCallbacks(refreshRunnable)
-        handler.postDelayed(refreshRunnable, 120)
+        refreshPending = true
+        handler.postDelayed(refreshRunnable, delay)
     }
 
-    private fun refreshIcons() {
-        val view = snow ?: return
-        val root = rootInActiveWindow
-        if (root == null || root.packageName?.toString() !in launchers) {
-            view.setIcons(emptyList())
-            return
-        }
+    /** Работает в фоновом потоке. */
+    private fun scan() {
         val out = ArrayList<IconBox>()
-        collect(root, out, 0)
-        view.setIcons(out)
+        try {
+            val root = rootInActiveWindow
+            if (root != null && root.packageName?.toString() in launchers) {
+                collect(root, out, 0)
+            }
+        } catch (_: Exception) {
+        }
+        handler.post { snow?.setIcons(out) }
     }
 
     private fun collect(n: AccessibilityNodeInfo, out: MutableList<IconBox>, depth: Int) {
@@ -195,6 +236,7 @@ class SnowService : AccessibilityService() {
 
     override fun onDestroy() {
         handler.removeCallbacksAndMessages(null)
+        scanThread.quitSafely()
         snow?.setActive(false)
         try {
             snow?.let { wm?.removeView(it) }

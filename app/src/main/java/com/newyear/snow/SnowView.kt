@@ -45,21 +45,27 @@ class SnowView(ctx: Context) : View(ctx) {
             val dt = if (lastFrame == 0L) 0.016f
             else ((frameTimeNanos - lastFrame) / 1_000_000_000f).coerceIn(0.001f, 0.05f)
             lastFrame = frameTimeNanos
-            step(dt)
-            invalidate()
+            try {
+                step(dt)
+                invalidate()
+            } catch (_: Exception) {
+            }
             Choreographer.getInstance().postFrameCallback(this)
         }
     }
 
     fun setActive(a: Boolean) {
-        if (a == running) return
         running = a
+        Choreographer.getInstance().removeFrameCallback(frame)
         if (a) {
             lastFrame = 0L
             Choreographer.getInstance().postFrameCallback(frame)
-        } else {
-            Choreographer.getInstance().removeFrameCallback(frame)
         }
+    }
+
+    /** Перезапускает анимацию, если она вдруг застыла. */
+    fun kick() {
+        if (running) setActive(true)
     }
 
     fun setIcons(list: List<IconBox>) {
@@ -243,7 +249,8 @@ class SnowView(ctx: Context) : View(ctx) {
         val tw = dp(56f)
         val th = dp(72f)
         val cx = width - dp(8f) - tw / 2f
-        val top = dp(2f)
+        val nav = maxOf(rootWindowInsets?.stableInsetBottom ?: 0, dp(40f).toInt())
+        val top = height - nav - th - dp(4f)
 
         // ствол
         paint.color = Color.rgb(110, 70, 35)

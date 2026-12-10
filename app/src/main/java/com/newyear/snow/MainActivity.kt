@@ -12,6 +12,13 @@ import android.widget.ScrollView
 import android.widget.TextView
 
 class MainActivity : Activity() {
+    private var status: TextView? = null
+
+    override fun onResume() {
+        super.onResume()
+        status?.text = "Лаунчер: ${SnowService.launcherList}\nВерхнее окно: ${SnowService.lastTop}"
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val d = resources.displayMetrics.density
@@ -34,6 +41,8 @@ class MainActivity : Activity() {
                 "Быстрый свайп между экранами сметает сугробы, медленный стряхивает с них снежинки.\n"
             textSize = 16f
         })
+        status = TextView(this).apply { textSize = 12f }
+        col.addView(status)
         col.addView(Button(this).apply {
             text = "Открыть спец. возможности"
             setOnClickListener { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
