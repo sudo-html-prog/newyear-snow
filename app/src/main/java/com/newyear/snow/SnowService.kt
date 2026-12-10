@@ -16,19 +16,11 @@ import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
-import android.view.inputmethod.InputMethodManager
-import kotlin.math.abs
+import java.util.concurrent.atomic.AtomicBoolean
 
 class SnowService : AccessibilityService() {
 
     companion object {
-        // Свайп быстрее этого порога (dp за миллисекунду) сметает сугробы.
-        const val FAST_DP_PER_MS = 2.2f
-        // Через сколько мс после начала свайпа без «быстрости» стряхиваем снежинки.
-        const val SHAKE_AFTER_MS = 140L
-        // Пауза между событиями прокрутки, после которой считаем это новым свайпом.
-        const val BURST_GAP_MS = 220L
-
         @Volatile var instance: SnowService? = null
 
         fun snowOn(ctx: Context): Boolean =
@@ -43,37 +35,23 @@ class SnowService : AccessibilityService() {
     private var wm: WindowManager? = null
     private var snow: SnowView? = null
     private var launchers: Set<String> = emptySet()
-    private var keyboards: Set<String> = emptySet()
     private var shown = false
     private var density = 1f
-
-    private var burstStart = 0L
-    private var lastT = 0L
-    private var firstX = Int.MIN_VALUE
-    private var lastX = Int.MIN_VALUE
-    private var maxV = 0f
-    private var swept = false
-    private var sawX = false
 
     // Обход дерева окон делаем в фоне, чтобы не вешать анимацию.
     private val scanThread = HandlerThread("snow-scan").apply { start() }
     private val scanHandler = Handler(scanThread.looper)
+    private val scanning = AtomicBoolean(false)
+    @Volatile private var scrollUntil = 0L
     private var refreshPending = false
+    private var prev: Map<String, IconBox> = emptyMap()
+    private val dbg = ArrayList<String>()
+
     private val refreshRunnable = Runnable {
         refreshPending = false
-        scanHandler.post { scan() }
+        requestScan()
     }
-    private val shakeRunnable = Runnable {
-        if (!swept) snow?.shake()
-    }
-    private val finishRunnable = Runnable {
-        // Запасной вариант, если лаунчер не сообщает scrollX: короткая серия событий = быстрый свайп.
-        if (!sawX && !swept && lastT - burstStart < 380) {
-            swept = true
-            snow?.sweep(0)
-        }
-        scheduleRefresh(150, force = true)
-    }
+    private val visRunnable = Runnable { updateVisibility() }
 
     override fun onServiceConnected() {
         instance = this
@@ -85,9 +63,6 @@ class SnowService : AccessibilityService() {
             .map { it.activityInfo.packageName }
             .toSet()
         launcherList = launchers.joinToString(", ")
-
-        val imm = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
-        keyboards = imm.enabledInputMethodList.map { it.packageName }.toSet()
 
         val manager = getSystemService(WINDOW_SERVICE) as WindowManager
         wm = manager
@@ -111,6 +86,14 @@ class SnowService : AccessibilityService() {
         snow = v
 
         updateVisibility()
+    }
+
+    private fun setShown(s: Boolean) {
+        if (shown == s) return
+        shown = s
+        snow?.visibility = if (s) View.VISIBLE else View.INVISIBLE
+        snow?.setActive(s)
+        if (!s) snow?.setIcons(emptyList())
     }
 
     /** Пакет верхнего окна-приложения (не учитывая оверлеи, шторку и т.п.). */
@@ -142,65 +125,31 @@ class SnowService : AccessibilityService() {
         }
     }
 
-    private val visRunnable = Runnable { updateVisibility() }
-
     private fun scheduleVisibility() {
         handler.removeCallbacks(visRunnable)
         handler.postDelayed(visRunnable, 150)
-    }
-
-    private fun setShown(s: Boolean) {
-        if (shown == s) return
-        shown = s
-        snow?.visibility = if (s) View.VISIBLE else View.INVISIBLE
-        snow?.setActive(s)
     }
 
     override fun onAccessibilityEvent(e: AccessibilityEvent) {
         when (e.eventType) {
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED,
             AccessibilityEvent.TYPE_WINDOWS_CHANGED -> scheduleVisibility()
+
             AccessibilityEvent.TYPE_VIEW_SCROLLED -> {
                 val pkg = e.packageName?.toString() ?: return
-                if (pkg in launchers && shown) onScroll(e)
+                if (pkg in launchers && shown) {
+                    // Пока идёт прокрутка, сканируем иконки непрерывно, чтобы шапки ехали вместе с ними.
+                    scrollUntil = SystemClock.uptimeMillis() + 350
+                    requestScan()
+                    scheduleRefresh(400, force = true)
+                }
             }
+
             AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED -> {
                 val pkg = e.packageName?.toString() ?: return
                 if (pkg in launchers && shown) scheduleRefresh()
             }
         }
-    }
-
-    private fun onScroll(e: AccessibilityEvent) {
-        val now = SystemClock.uptimeMillis()
-        if (now - lastT > BURST_GAP_MS) {
-            burstStart = now
-            firstX = Int.MIN_VALUE
-            lastX = Int.MIN_VALUE
-            maxV = 0f
-            swept = false
-            sawX = false
-            handler.removeCallbacks(shakeRunnable)
-            handler.postDelayed(shakeRunnable, SHAKE_AFTER_MS)
-        }
-        val x = e.scrollX
-        if (firstX == Int.MIN_VALUE) firstX = x
-        if (lastX != Int.MIN_VALUE && x != lastX && now > lastT) {
-            sawX = true
-            val v = abs(x - lastX) / density / (now - lastT).toFloat()
-            if (v > maxV) maxV = v
-            if (!swept && maxV > FAST_DP_PER_MS) {
-                swept = true
-                handler.removeCallbacks(shakeRunnable)
-                val dx = x - firstX
-                snow?.sweep(if (dx > 0) -1 else if (dx < 0) 1 else 0)
-            }
-        }
-        lastX = x
-        lastT = now
-        handler.removeCallbacks(finishRunnable)
-        handler.postDelayed(finishRunnable, 250)
-        scheduleRefresh(300, force = true)
     }
 
     private fun scheduleRefresh(delay: Long = 700, force: Boolean = false) {
@@ -210,19 +159,48 @@ class SnowService : AccessibilityService() {
         handler.postDelayed(refreshRunnable, delay)
     }
 
-    /** Работает в фоновом потоке. */
-    private val dbg = ArrayList<String>()
+    private fun requestScan() {
+        if (!scanning.compareAndSet(false, true)) return
+        scanHandler.post {
+            try {
+                while (true) {
+                    scan()
+                    if (SystemClock.uptimeMillis() < scrollUntil) Thread.sleep(20) else break
+                }
+            } catch (_: Exception) {
+            } finally {
+                scanning.set(false)
+            }
+        }
+    }
 
+    /** Работает в фоновом потоке. */
     private fun scan() {
-        val out = ArrayList<IconBox>()
+        val raw = ArrayList<IconBox>()
         dbg.clear()
         try {
             val root = rootInActiveWindow
             if (root != null && root.packageName?.toString() in launchers) {
-                collect(root, out, 0)
+                collect(root, raw, 0)
             }
         } catch (_: Exception) {
         }
+        val t = SystemClock.uptimeMillis()
+        val out = ArrayList<IconBox>(raw.size)
+        for (ic in raw) {
+            val old = prev[ic.key]
+            var vx = 0f
+            var vy = 0f
+            if (old != null) {
+                val dt = (t - old.t).toFloat()
+                if (dt in 8f..250f) {
+                    vx = ((ic.rect.left - old.rect.left) / dt).coerceIn(-6f, 6f)
+                    vy = ((ic.rect.top - old.rect.top) / dt).coerceIn(-6f, 6f)
+                }
+            }
+            out.add(IconBox(ic.key, ic.rect, vx, vy, t))
+        }
+        prev = out.associateBy { it.key }
         lastLabels = dbg.take(14).joinToString("\n")
         handler.post { snow?.setIcons(out) }
     }
@@ -255,8 +233,8 @@ class SnowService : AccessibilityService() {
     override fun onInterrupt() {}
 
     override fun onDestroy() {
-        handler.removeCallbacksAndMessages(null)
         instance = null
+        handler.removeCallbacksAndMessages(null)
         scanThread.quitSafely()
         snow?.setActive(false)
         try {
