@@ -44,6 +44,7 @@ class SnowService : AccessibilityService() {
     private val scanning = AtomicBoolean(false)
     @Volatile private var scrollUntil = 0L
     private var refreshPending = false
+    @Volatile private var emptyRetries = 0
     private var prev: Map<String, IconBox> = emptyMap()
     private val dbg = ArrayList<String>()
 
@@ -86,6 +87,8 @@ class SnowService : AccessibilityService() {
         snow = v
 
         updateVisibility()
+        // Окна могут быть ещё не готовы: проверяем несколько раз, чтобы шапки появились сразу.
+        for (t in longArrayOf(300L, 800L, 1600L, 3000L)) handler.postDelayed(visRunnable, t)
     }
 
     private fun setShown(s: Boolean) {
@@ -93,7 +96,6 @@ class SnowService : AccessibilityService() {
         shown = s
         snow?.visibility = if (s) View.VISIBLE else View.INVISIBLE
         snow?.setActive(s)
-        if (!s) snow?.setIcons(emptyList())
     }
 
     /** Пакет верхнего окна-приложения (не учитывая оверлеи, шторку и т.п.). */
@@ -121,7 +123,8 @@ class SnowService : AccessibilityService() {
         setShown(onHome)
         if (onHome) {
             snow?.kick()
-            scheduleRefresh(150, force = true)
+            emptyRetries = 12
+            scheduleRefresh(0, force = true)
         }
     }
 
@@ -202,7 +205,14 @@ class SnowService : AccessibilityService() {
         }
         prev = out.associateBy { it.key }
         lastLabels = dbg.take(14).joinToString("\n")
-        handler.post { snow?.setIcons(out) }
+        val retry = out.isEmpty() && emptyRetries > 0
+        if (retry) {
+            emptyRetries--
+            handler.postDelayed({ if (shown) requestScan() }, 200)
+        } else {
+            if (out.isNotEmpty()) emptyRetries = 0
+            handler.post { snow?.setIcons(out) }
+        }
     }
 
     private fun collect(n: AccessibilityNodeInfo, out: MutableList<IconBox>, depth: Int) {
