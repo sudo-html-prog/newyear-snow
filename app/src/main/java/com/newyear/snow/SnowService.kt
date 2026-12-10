@@ -85,6 +85,7 @@ class SnowService : AccessibilityService() {
         v.visibility = View.INVISIBLE
         manager.addView(v, lp)
         snow = v
+        applySettings()
 
         updateVisibility()
         // Окна могут быть ещё не готовы: проверяем несколько раз, чтобы шапки появились сразу.
@@ -112,6 +113,10 @@ class SnowService : AccessibilityService() {
         return null
     }
 
+    fun applySettings() {
+        snow?.loadSettings()
+    }
+
     fun updateVisibility() {
         if (!snowOn(this)) {
             setShown(false)
@@ -119,11 +124,11 @@ class SnowService : AccessibilityService() {
         }
         val top = topAppPackage() ?: return
         lastTop = top
-        val onHome = top in launchers
+        val onHome = top in launchers || top == packageName
         setShown(onHome)
         if (onHome) {
             snow?.kick()
-            emptyRetries = 12
+            emptyRetries = if (top in launchers) 12 else 0
             scheduleRefresh(0, force = true)
         }
     }

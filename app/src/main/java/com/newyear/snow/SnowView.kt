@@ -53,6 +53,30 @@ class SnowView(ctx: Context) : View(ctx) {
     private val loc = IntArray(2)
     private val rnd = java.util.Random()
 
+    private val prefs = ctx.getSharedPreferences("snow", Context.MODE_PRIVATE)
+    private var treeOn = true
+    private var treeX = 1f
+    private var treeY = 1f
+    private var coverDock = true
+
+    fun loadSettings() {
+        treeOn = prefs.getBoolean("tree_on", true)
+        treeX = prefs.getInt("tree_x", 100) / 100f
+        treeY = prefs.getInt("tree_y", 100) / 100f
+        coverDock = prefs.getBoolean("cover_dock", true)
+        invalidate()
+    }
+
+    init {
+        loadSettings()
+    }
+
+    private fun navInset(minDp: Float): Int =
+        maxOf(rootWindowInsets?.stableInsetBottom ?: 0, dp(minDp).toInt())
+
+    private fun navInset(): Int =
+        maxOf(rootWindowInsets?.stableInsetBottom ?: 0, dp(40f).toInt())
+
     private var running = false
     private var lastFrame = 0L
     private var time = 0f
@@ -236,8 +260,9 @@ class SnowView(ctx: Context) : View(ctx) {
         val w = width.toFloat()
         val base = height * GROUND_RATIO
         val bw = w / BINS
+        val bottomY = if (coverDock) (height - navInset(56f)).toFloat() else base
         path.reset()
-        path.moveTo(0f, base)
+        path.moveTo(0f, bottomY)
         path.lineTo(0f, base - hill[0])
         for (i in 0 until BINS) {
             val x = (i + 0.5f) * bw
@@ -250,7 +275,7 @@ class SnowView(ctx: Context) : View(ctx) {
                 path.quadTo(x, y, w, y)
             }
         }
-        path.lineTo(w, base)
+        path.lineTo(w, bottomY)
         path.close()
 
         paint.style = Paint.Style.FILL
@@ -259,7 +284,7 @@ class SnowView(ctx: Context) : View(ctx) {
         paint.color = Color.rgb(176, 203, 240)
         c.drawPath(path, paint)
         c.restore()
-        paint.color = Color.rgb(246, 250, 255)
+        paint.color = Color.rgb(250, 252, 255)
         c.drawPath(path, paint)
     }
 
@@ -349,11 +374,14 @@ class SnowView(ctx: Context) : View(ctx) {
     }
 
     private fun drawTree(c: Canvas) {
+        if (!treeOn) return
         val tw = dp(56f)
         val th = dp(72f)
-        val cx = width - dp(8f) - tw / 2f
-        val nav = maxOf(rootWindowInsets?.stableInsetBottom ?: 0, dp(40f).toInt())
-        val top = height - nav - th - dp(4f) - dp(14f)
+        val m = dp(8f)
+        val cx = m + tw / 2f + treeX * (width - 2f * m - tw)
+        val topMin = maxOf(rootWindowInsets?.stableInsetTop ?: 0, dp(24f).toInt()) + dp(4f)
+        val topMax = height - navInset() - th - dp(18f)
+        val top = topMin + treeY * max(0f, topMax - topMin)
 
         // ствол
         paint.color = Color.rgb(110, 70, 35)
