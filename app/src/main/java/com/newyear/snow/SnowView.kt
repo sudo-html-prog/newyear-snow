@@ -77,6 +77,25 @@ class SnowView(ctx: Context) : View(ctx) {
     private fun navInset(): Int =
         maxOf(rootWindowInsets?.stableInsetBottom ?: 0, dp(40f).toInt())
 
+    private var homeTarget = 1f
+    private var homeAlpha = 1f
+
+    /** true или неизвестно: показываем гирлянду и сугроб; false: прячем (не главная страница). */
+    fun setHome(home: Boolean?) {
+        homeTarget = if (home == false) 0f else 1f
+    }
+
+    private inline fun homeLayer(c: Canvas, block: () -> Unit) {
+        if (homeAlpha < 0.02f) return
+        if (homeAlpha < 0.98f) {
+            val cnt = c.saveLayerAlpha(0f, 0f, width.toFloat(), height.toFloat(), (homeAlpha * 255).toInt())
+            block()
+            c.restoreToCount(cnt)
+        } else {
+            block()
+        }
+    }
+
     private var running = false
     private var lastFrame = 0L
     private var time = 0f
@@ -204,6 +223,7 @@ class SnowView(ctx: Context) : View(ctx) {
     private fun step(dt: Float) {
         if (width == 0 || height == 0) return
         time += dt
+        homeAlpha += (homeTarget - homeAlpha) * min(1f, dt * 8f)
         val w = width.toFloat()
         val h = height.toFloat()
         val baseY = h * GROUND_RATIO
@@ -221,7 +241,7 @@ class SnowView(ctx: Context) : View(ctx) {
             if (!gone) {
                 val bin = (f.x / w * BINS).toInt().coerceIn(0, BINS - 1)
                 val surface = baseY - hill[bin]
-                if (prevY < surface && f.y >= surface) {
+                if (prevY < surface && f.y >= surface && homeAlpha > 0.5f) {
                     land(bin)
                     gone = true
                 }
@@ -245,14 +265,14 @@ class SnowView(ctx: Context) : View(ctx) {
         getLocationOnScreen(loc)
         paint.style = Paint.Style.FILL
 
-        drawHill(c)
+        homeLayer(c) { drawHill(c) }
         drawHats(c)
 
         paint.style = Paint.Style.FILL
         paint.color = Color.argb(235, 255, 255, 255)
         for (f in flakes) c.drawCircle(f.x, f.y, f.r, paint)
 
-        drawGarland(c)
+        homeLayer(c) { drawGarland(c) }
         drawTree(c)
     }
 

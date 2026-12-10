@@ -20,7 +20,7 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
-        status?.text = "Лаунчер: ${SnowService.launcherList}\nВерхнее окно: ${SnowService.lastTop}\nИконки:\n${SnowService.lastLabels}"
+        status?.text = "Лаунчер: ${SnowService.launcherList}\nВерхнее окно: ${SnowService.lastTop}\nСтраница: ${SnowService.lastPage}\nИконки:\n${SnowService.lastLabels}"
     }
 
     private fun sw(title: String, key: String, def: Boolean, onChange: () -> Unit): Switch {
@@ -58,6 +58,34 @@ class MainActivity : Activity() {
         return box
     }
 
+    private fun stepper(title: String, key: String, def: Int, min: Int, max: Int): LinearLayout {
+        val row = LinearLayout(this)
+        row.orientation = LinearLayout.HORIZONTAL
+        row.gravity = Gravity.CENTER_VERTICAL
+        val label = TextView(this)
+        label.textSize = 15f
+        fun show() {
+            label.text = "$title: ${prefs().getInt(key, def)}"
+        }
+        fun change(delta: Int) {
+            val v = (prefs().getInt(key, def) + delta).coerceIn(min, max)
+            prefs().edit().putInt(key, v).apply()
+            show()
+            SnowService.instance?.applySettings()
+        }
+        show()
+        val minus = Button(this)
+        minus.text = "−"
+        minus.setOnClickListener { change(-1) }
+        val plus = Button(this)
+        plus.text = "+"
+        plus.setOnClickListener { change(1) }
+        row.addView(label, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        row.addView(minus)
+        row.addView(plus)
+        return row
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val d = resources.displayMetrics.density
@@ -82,6 +110,7 @@ class MainActivity : Activity() {
         col.addView(sw("Ёлка с подарками", "tree_on", true) {
             SnowService.instance?.applySettings()
         })
+        col.addView(stepper("Главная страница (по счёту точек)", "home_page", 2, 1, 12))
         col.addView(seek("Ёлка: слева ← → справа", "tree_x", 100))
         col.addView(seek("Ёлка: сверху ← → снизу", "tree_y", 100))
 
