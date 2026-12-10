@@ -111,7 +111,7 @@ class SnowView(ctx: Context) : View(ctx) {
                     val cx = (ic.rect.left + ic.rect.right) / 2f - loc[0]
                     if (f.x < cx - iw / 2f || f.x > cx + iw / 2f) continue
                     val a = amounts[ic.key] ?: 0f
-                    val line = ic.rect.top - loc[1] + dp(4f) - a * driftMax(iw)
+                    val line = ic.rect.top - loc[1] + dp(10f) - a * driftMax(iw)
                     if (prevY < line && f.y >= line && rf() < 0.35f) {
                         amounts[ic.key] = min(1f, a + 0.035f)
                         gone = true
@@ -142,7 +142,7 @@ class SnowView(ctx: Context) : View(ctx) {
             if (a < 0.02f) continue
             val iw = iconWidth(ic.rect)
             val cx = (ic.rect.left + ic.rect.right) / 2f - loc[0]
-            val top = ic.rect.top - loc[1].toFloat()
+            val top = ic.rect.top - loc[1].toFloat() + dp(11f)
             val n = (a * 16).toInt() + 2
             repeat(n) {
                 if (bits.size > 400) return@repeat
@@ -171,7 +171,7 @@ class SnowView(ctx: Context) : View(ctx) {
             if (a < 0.02f) continue
             val iw = iconWidth(ic.rect)
             val cx = (ic.rect.left + ic.rect.right) / 2f - loc[0]
-            val top = ic.rect.top - loc[1].toFloat()
+            val top = ic.rect.top - loc[1].toFloat() + dp(11f)
             val n = (a * 7).toInt() + 1
             repeat(n) {
                 if (bits.size > 400) return@repeat
@@ -216,7 +216,7 @@ class SnowView(ctx: Context) : View(ctx) {
     private fun drawDrift(c: Canvas, ic: IconBox, a: Float) {
         val iw = iconWidth(ic.rect)
         val cx = (ic.rect.left + ic.rect.right) / 2f - loc[0]
-        val base = ic.rect.top - loc[1] + dp(5f)
+        val base = ic.rect.top - loc[1] + dp(11f)
         val hh = a * driftMax(iw)
         val l = cx - iw / 2f
         val r = cx + iw / 2f

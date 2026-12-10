@@ -1,6 +1,7 @@
 package com.newyear.snow
 
 import android.accessibilityservice.AccessibilityService
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.PixelFormat
@@ -28,6 +29,12 @@ class SnowService : AccessibilityService() {
         // Пауза между событиями прокрутки, после которой считаем это новым свайпом.
         const val BURST_GAP_MS = 220L
 
+        @Volatile var instance: SnowService? = null
+
+        fun snowOn(ctx: Context): Boolean =
+            ctx.getSharedPreferences("snow", Context.MODE_PRIVATE).getBoolean("enabled", true)
+
+        @Volatile var lastLabels: String = ""
         @Volatile var lastTop: String = "?"
         @Volatile var launcherList: String = "?"
     }
@@ -69,6 +76,7 @@ class SnowService : AccessibilityService() {
     }
 
     override fun onServiceConnected() {
+        instance = this
         density = resources.displayMetrics.density
 
         val home = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
@@ -119,7 +127,11 @@ class SnowService : AccessibilityService() {
         return null
     }
 
-    private fun updateVisibility() {
+    fun updateVisibility() {
+        if (!snowOn(this)) {
+            setShown(false)
+            return
+        }
         val top = topAppPackage() ?: return
         lastTop = top
         val onHome = top in launchers
@@ -199,8 +211,11 @@ class SnowService : AccessibilityService() {
     }
 
     /** Работает в фоновом потоке. */
+    private val dbg = ArrayList<String>()
+
     private fun scan() {
         val out = ArrayList<IconBox>()
+        dbg.clear()
         try {
             val root = rootInActiveWindow
             if (root != null && root.packageName?.toString() in launchers) {
@@ -208,6 +223,7 @@ class SnowService : AccessibilityService() {
             }
         } catch (_: Exception) {
         }
+        lastLabels = dbg.take(14).joinToString("\n")
         handler.post { snow?.setIcons(out) }
     }
 
@@ -215,13 +231,17 @@ class SnowService : AccessibilityService() {
         if (depth > 14 || out.size > 80) return
         if (n.isVisibleToUser && (n.isClickable || n.isLongClickable)) {
             val label = (n.text ?: n.contentDescription)?.toString()
-            if (!label.isNullOrBlank()) {
+            val lower = label?.lowercase() ?: ""
+            val isEmptySlot = lower.contains("пуст") || lower.contains("empty") ||
+                lower.contains("свобод") || lower.contains("виджет") || lower.contains("widget")
+            if (!label.isNullOrBlank() && !isEmptySlot) {
                 val r = Rect()
                 n.getBoundsInScreen(r)
                 val minS = (40 * density).toInt()
                 val maxS = (160 * density).toInt()
                 if (r.width() in minS..maxS && r.height() in minS..maxS) {
                     out.add(IconBox(label, r))
+                    dbg.add("${if (n.text != null) "T" else "D"}: $label ${r.width()}x${r.height()}")
                     return
                 }
             }
@@ -236,6 +256,7 @@ class SnowService : AccessibilityService() {
 
     override fun onDestroy() {
         handler.removeCallbacksAndMessages(null)
+        instance = null
         scanThread.quitSafely()
         snow?.setActive(false)
         try {
